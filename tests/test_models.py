@@ -49,18 +49,48 @@ def test_forecast_settings_accept_valid_dach_coordinates_and_seven_calendar_days
 
 
 def test_forecast_settings_reject_more_than_seven_days() -> None:
-    settings = ForecastSettings(
-        latitude=47.3769,
-        longitude=8.5417,
-        start_date=date(2026, 6, 1),
-        end_date=date(2026, 6, 8),
-        species=[Species.CARP],
-        water_type="lake",
-        timezone="Europe/Zurich",
-    )
-
     with pytest.raises(ValueError, match="seven days"):
-        settings.validate_dates()
+        ForecastSettings(
+            latitude=47.3769,
+            longitude=8.5417,
+            start_date=date(2026, 6, 1),
+            end_date=date(2026, 6, 8),
+            species=[Species.CARP],
+            water_type="lake",
+            timezone="Europe/Zurich",
+        )
+
+
+def test_forecast_settings_reject_reversed_dates_during_construction() -> None:
+    with pytest.raises(ValueError, match="before start date"):
+        ForecastSettings(
+            latitude=47.3769,
+            longitude=8.5417,
+            start_date=date(2026, 6, 8),
+            end_date=date(2026, 6, 1),
+            species=[Species.CARP],
+            water_type="lake",
+            timezone="Europe/Zurich",
+        )
+
+
+def test_models_reject_coercible_strings_in_strict_mode() -> None:
+    with pytest.raises(ValidationError):
+        WeatherRecord(
+            timestamp=datetime(2026, 6, 1, 12, tzinfo=UTC),
+            temperature_c="18.5",
+        )
+
+    with pytest.raises(ValidationError):
+        ForecastSettings(
+            latitude="48.137",
+            longitude=11.575,
+            start_date=date(2026, 6, 1),
+            end_date=date(2026, 6, 2),
+            species=[Species.PIKE],
+            water_type="river",
+            timezone="Europe/Berlin",
+        )
 
 
 def test_forecast_settings_reject_coordinates_outside_dach() -> None:
@@ -68,6 +98,50 @@ def test_forecast_settings_reject_coordinates_outside_dach() -> None:
         ForecastSettings(
             latitude=40.7128,
             longitude=-74.0060,
+            start_date=date(2026, 6, 1),
+            end_date=date(2026, 6, 2),
+            species=[Species.PIKE],
+            water_type="river",
+            timezone="Europe/Berlin",
+        )
+
+
+@pytest.mark.parametrize(
+    ("latitude", "longitude"),
+    [
+        (52.5200, 13.4050),  # Berlin, Germany
+        (48.2082, 16.3738),  # Vienna, Austria
+        (47.3769, 8.5417),  # Zurich, Switzerland
+    ],
+)
+def test_forecast_settings_accept_representative_dach_points(
+    latitude: float, longitude: float
+) -> None:
+    settings = ForecastSettings(
+        latitude=latitude,
+        longitude=longitude,
+        start_date=date(2026, 6, 1),
+        end_date=date(2026, 6, 2),
+        species=[Species.PIKE],
+        water_type="river",
+        timezone="Europe/Berlin",
+    )
+
+    assert settings.latitude == latitude
+
+
+@pytest.mark.parametrize(
+    ("latitude", "longitude"),
+    [
+        (48.5734, 7.7521),  # Strasbourg, France
+        (45.4642, 9.1900),  # Milan, Italy
+    ],
+)
+def test_forecast_settings_reject_nearby_non_dach_points(latitude: float, longitude: float) -> None:
+    with pytest.raises(ValidationError, match="DACH"):
+        ForecastSettings(
+            latitude=latitude,
+            longitude=longitude,
             start_date=date(2026, 6, 1),
             end_date=date(2026, 6, 2),
             species=[Species.PIKE],

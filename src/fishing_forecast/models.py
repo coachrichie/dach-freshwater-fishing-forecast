@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import StrEnum
-from typing import ClassVar, Literal
+from typing import ClassVar, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .geography import is_dach_coordinate
 
 
 class Species(StrEnum):
@@ -31,6 +33,7 @@ class ModelBase(BaseModel):
 
     model_config = ConfigDict(
         extra="forbid",
+        strict=True,
         str_strip_whitespace=True,
         validate_assignment=True,
     )
@@ -152,19 +155,12 @@ class ForecastSettings(ModelBase):
     water_type: str = Field(min_length=1)
     timezone: str = Field(min_length=1)
 
-    @field_validator("latitude")
-    @classmethod
-    def validate_dach_latitude(cls, value: float) -> float:
-        if not 45.0 <= value <= 56.0:
-            raise ValueError("latitude must be within the DACH region")
-        return value
-
-    @field_validator("longitude")
-    @classmethod
-    def validate_dach_longitude(cls, value: float) -> float:
-        if not 5.0 <= value <= 18.0:
-            raise ValueError("longitude must be within the DACH region")
-        return value
+    @model_validator(mode="after")
+    def validate_request(self) -> Self:
+        self.validate_dates()
+        if not is_dach_coordinate(self.latitude, self.longitude):
+            raise ValueError("latitude and longitude must be within the DACH region")
+        return self
 
     def validate_dates(self) -> None:
         """Reject reversed or longer-than-seven-calendar-day forecast ranges."""
