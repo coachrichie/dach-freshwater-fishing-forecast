@@ -1,4 +1,4 @@
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 
 import pytest
 from pydantic import ValidationError
@@ -91,7 +91,7 @@ def test_species_enum_rejects_unknown_species() -> None:
 
 def test_weather_record_requires_timezone_aware_timestamp_and_allows_null_optional_fields() -> None:
     record = WeatherRecord(
-        timestamp=datetime(2026, 6, 1, 12, tzinfo=timezone.utc),
+        timestamp=datetime(2026, 6, 1, 12, tzinfo=UTC),
         temperature_c=18.5,
         apparent_temperature_c=None,
         precipitation_probability_pct=None,
@@ -117,7 +117,7 @@ def test_weather_record_requires_timezone_aware_timestamp_and_allows_null_option
 
 
 def test_forecast_run_and_prediction_keep_reproducibility_metadata() -> None:
-    timestamp = datetime(2026, 6, 1, 12, tzinfo=timezone.utc)
+    timestamp = datetime(2026, 6, 1, 12, tzinfo=UTC)
     record = WeatherRecord(timestamp=timestamp, temperature_c=18.5)
     run = ForecastRun(
         records=[record],

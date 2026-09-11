@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 from datetime import date, datetime
-from enum import Enum
+from enum import StrEnum
 from typing import ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
-class Species(str, Enum):
+class Species(StrEnum):
     """Freshwater species supported by the first DACH release."""
 
     BROWN_TROUT = "brown_trout"
