@@ -7,6 +7,7 @@ from math import isfinite
 from typing import Literal
 
 from .astronomy import SunEvents
+from .biology import PROFILE_VERSION
 from .config import MODEL_VERSION
 from .models import Prediction, Species, SpeciesProfile, WeatherRecord
 
@@ -22,6 +23,7 @@ COMPONENT_WEIGHTS: dict[str, float] = {
     "weather_change": 0.07,
     "habitat": 0.10,
 }
+SCORING_MODEL_VERSION = f"{MODEL_VERSION}+{PROFILE_VERSION}"
 
 
 def _clamp(value: float, lower: float = 0.0, upper: float = 1.0) -> float:
@@ -103,9 +105,10 @@ def _weather_change_score(weather_code: int | None) -> float | None:
 
 def _optional_components(
     record: WeatherRecord, profile: SpeciesProfile
-) -> tuple[dict[str, float | None], list[str]]:
+) -> tuple[dict[str, float | None], list[str], list[str]]:
     components: dict[str, float | None] = {}
     missing: list[str] = []
+    proxies: list[str] = []
 
     if record.wind_speed_mps is None:
         components["wind"] = None
@@ -147,11 +150,12 @@ def _optional_components(
     else:
         # A single hourly record cannot establish a true trend. This is an
         # explicit pressure-level proxy and is labelled as such in the text.
+        proxies.append("pressure level proxy")
         pressure_signal = _clamp((record.surface_pressure_hpa - 1013.25) / 30.0, -1.0, 1.0)
         components["pressure_trend"] = _clamp(
             0.5 + profile.pressure_trend_sensitivity * pressure_signal
         )
-    return components, missing
+    return components, missing, proxies
 
 
 def score_prediction(
@@ -170,6 +174,8 @@ def score_prediction(
 
     if profile.species is not species:
         raise ValueError("profile species does not match requested species")
+    if not isfinite(record.temperature_c):
+        raise ValueError("record temperature_c must be finite")
     if measured_water_temp is not None and not isfinite(measured_water_temp):
         raise ValueError("measured_water_temp must be finite")
 
@@ -188,11 +194,13 @@ def score_prediction(
         record.timestamp, sun_events, profile.preferred_light_phase
     )
     components["light_phase"] = light_score
-    optional, missing = _optional_components(record, profile)
+    optional, missing, proxies = _optional_components(record, profile)
     components.update(optional)
     components["weather_change"] = _weather_change_score(record.weather_code)
     if components["weather_change"] is None:
         missing.append("weather change")
+    else:
+        proxies.append("WMO weather-code severity proxy")
 
     if any(
         event is None
@@ -229,6 +237,7 @@ def score_prediction(
     if provenance == "estimated":
         confidence *= 0.85
     confidence *= 0.96 ** len(missing)
+    confidence *= 0.92 ** len(proxies)
     if light_score is None:
         confidence *= 0.94
 
@@ -240,8 +249,10 @@ def score_prediction(
         f"water temperature {water_temperature:.1f}°C ({provenance} using "
         f"{('a measured override' if provenance == 'measured' else 'a lagged '
            'air-temperature proxy')}); "
-        "pressure component uses a pressure-level proxy because one record cannot establish trend."
+        "pressure component uses a pressure level proxy because one record cannot establish trend."
     )
+    if proxies:
+        explanation += " Proxy inputs: " + ", ".join(proxies) + "."
     if missing:
         explanation += " Missing optional inputs: " + ", ".join(missing) + "."
 
@@ -251,10 +262,9 @@ def score_prediction(
         score=max(0.0, min(10.0, score)),
         confidence=max(0.0, min(1.0, confidence)),
         explanation=explanation,
-        components={
-            name: (value if value is not None else 0.5) for name, value in components.items()
-        },
-        model_version=MODEL_VERSION,
+        components={name: value for name, value in components.items() if value is not None},
+        missing_inputs=missing,
+        model_version=SCORING_MODEL_VERSION,
         water_temperature_c=water_temperature,
         water_temperature_provenance=provenance,
     )

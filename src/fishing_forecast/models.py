@@ -130,6 +130,7 @@ class Prediction(ModelBase):
     confidence: float = Field(ge=0, le=1)
     explanation: str = Field(min_length=1)
     components: dict[str, float] = Field(default_factory=dict)
+    missing_inputs: list[str] = Field(default_factory=list)
     model_version: str | None = None
     water_temperature_c: float | None = None
     water_temperature_provenance: Literal["measured", "estimated"] | None = None

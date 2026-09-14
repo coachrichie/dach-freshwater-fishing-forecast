@@ -1,9 +1,11 @@
 from datetime import UTC, datetime
+from math import inf, nan
 
 import pytest
 
 from fishing_forecast.astronomy import SunEvents
-from fishing_forecast.biology import load_species_profiles
+from fishing_forecast.biology import PROFILE_VERSION, load_species_profiles
+from fishing_forecast.config import MODEL_VERSION
 from fishing_forecast.models import Species, WeatherRecord
 from fishing_forecast.scoring import score_prediction
 
@@ -70,23 +72,53 @@ def test_temperature_optimum_beats_tolerance_edge() -> None:
 
 
 @pytest.mark.parametrize(
-    ("hour", "expected_phase"),
-    [(3, "night"), (4, "dawn"), (12, "day"), (21, "dusk"), (23, "night")],
+    ("timestamp", "expected_phase"),
+    [
+        (datetime(2026, 6, 15, 3, 0, tzinfo=UTC), "night"),
+        (datetime(2026, 6, 15, 4, 45, tzinfo=UTC), "dawn"),
+        (datetime(2026, 6, 15, 12, 0, tzinfo=UTC), "day"),
+        (datetime(2026, 6, 15, 21, 15, tzinfo=UTC), "dusk"),
+        (datetime(2026, 6, 15, 23, 0, tzinfo=UTC), "night"),
+    ],
 )
 def test_light_phase_is_explainable_at_day_night_and_twilight(
-    hour: int, expected_phase: str
+    timestamp: datetime, expected_phase: str
 ) -> None:
     profiles = load_species_profiles()
     profile = profiles[Species.PIKE]
     prediction = score_prediction(
         Species.PIKE,
-        _record(timestamp=datetime(2026, 6, 15, hour, tzinfo=UTC)),
+        _record(timestamp=timestamp),
         _sun_events(),
         profile,
     )
 
-    assert expected_phase in prediction.explanation
+    assert f"light phase {expected_phase} (" in prediction.explanation
     assert "light_phase" in prediction.components
+
+
+@pytest.mark.parametrize(
+    ("timestamp", "expected_phase"),
+    [
+        (datetime(2026, 6, 15, 4, 29, tzinfo=UTC), "night"),
+        (datetime(2026, 6, 15, 4, 30, tzinfo=UTC), "dawn"),
+        (datetime(2026, 6, 15, 5, 0, tzinfo=UTC), "day"),
+        (datetime(2026, 6, 15, 21, 0, tzinfo=UTC), "dusk"),
+        (datetime(2026, 6, 15, 21, 30, tzinfo=UTC), "dusk"),
+        (datetime(2026, 6, 15, 21, 31, tzinfo=UTC), "night"),
+    ],
+)
+def test_light_phase_uses_explicit_solar_boundaries(
+    timestamp: datetime, expected_phase: str
+) -> None:
+    prediction = score_prediction(
+        Species.PIKE,
+        _record(timestamp=timestamp),
+        _sun_events(),
+        load_species_profiles()[Species.PIKE],
+    )
+
+    assert f"light phase {expected_phase} (" in prediction.explanation
 
 
 def test_precipitation_and_pressure_are_component_scores() -> None:
@@ -151,6 +183,71 @@ def test_missing_optional_data_reduces_confidence_without_inventing_components()
 
     assert missing.confidence < complete.confidence
     assert "missing" in missing.explanation.lower()
+    assert "wind" not in missing.components
+    assert "cloud" not in missing.components
+    assert "precipitation" not in missing.components
+    assert "pressure_trend" not in missing.components
+    assert "weather_change" not in missing.components
+    assert "wind" in missing.missing_inputs
+
+
+def test_weather_proxies_are_labelled_and_reduce_confidence() -> None:
+    profile = load_species_profiles()[Species.PIKE]
+    pressure_proxy = score_prediction(
+        Species.PIKE,
+        _record(surface_pressure_hpa=1025.0),
+        _sun_events(),
+        profile,
+    )
+    weather_code_proxy = score_prediction(
+        Species.PIKE,
+        _record(surface_pressure_hpa=None, weather_code=95),
+        _sun_events(),
+        profile,
+    )
+
+    assert "pressure level proxy" in pressure_proxy.explanation
+    assert "WMO weather-code severity proxy" in weather_code_proxy.explanation
+    assert pressure_proxy.confidence < 0.75 * 0.85
+    assert weather_code_proxy.confidence < 0.75 * 0.85
+
+
+@pytest.mark.parametrize("temperature", [nan, inf, -inf])
+def test_non_finite_air_temperature_is_rejected_before_proxy_estimation(
+    temperature: float,
+) -> None:
+    with pytest.raises(ValueError, match="finite"):
+        score_prediction(
+            Species.PIKE,
+            _record(temperature_c=temperature),
+            _sun_events(),
+            load_species_profiles()[Species.PIKE],
+        )
+
+
+def test_prediction_provenance_includes_profile_version() -> None:
+    prediction = score_prediction(
+        Species.PIKE,
+        _record(),
+        _sun_events(),
+        load_species_profiles()[Species.PIKE],
+    )
+
+    assert prediction.model_version == f"{MODEL_VERSION}+{PROFILE_VERSION}"
+
+
+@pytest.mark.parametrize("species", list(Species))
+def test_score_prediction_smoke_invariant_for_every_species(species: Species) -> None:
+    prediction = score_prediction(
+        species,
+        _record(),
+        _sun_events(),
+        load_species_profiles()[species],
+    )
+
+    assert 0.0 <= prediction.score <= 10.0
+    assert 0.0 <= prediction.confidence <= 1.0
+    assert prediction.species is species
 
 
 def test_score_is_clamped_to_fci_range() -> None:

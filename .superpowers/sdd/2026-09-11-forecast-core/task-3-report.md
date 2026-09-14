@@ -55,3 +55,44 @@ Success: no issues found in 8 source files
 
 - The current public scoring interface has no water-type argument, so only a profile's documented `default` habitat modifier can be applied. Water-type-specific modifiers remain in the profiles for later integration when the interface carries that context.
 - The biology source notes are intentionally broad baseline documentation; domain review and local calibration should refine them before interpreting scores operationally.
+
+## Fix Round 1
+
+### Test-first evidence
+
+The review-focused tests were expanded first, including exact light-phase clauses and civil-twilight boundaries. The expected red run was:
+
+```text
+\.venv\Scripts\python.exe -m pytest tests\test_scoring.py
+31 collected, 6 failed, 25 passed
+```
+
+The failures covered neutral serialization of missing components, unlabeled proxies, non-finite air temperature, and profile version provenance. The old dawn assertion was also corrected from 04:00 (night) to a realistic 04:45 dawn case and exact `light phase … (` matching.
+
+### Fixes
+
+- Pressure-level and WMO weather-code severity proxies are explicitly labelled in explanations and each applies a confidence penalty when present. Missing proxy inputs remain absent and trigger documented weight renormalization.
+- `Prediction.components` now omits unavailable values rather than serializing neutral 0.5 values. `Prediction.missing_inputs` provides machine-readable missing-input provenance.
+- Non-finite air temperatures are rejected before water-temperature proxy estimation.
+- Prediction model provenance now composes the baseline and biology profile revisions (`baseline-1+biology-1`).
+- Added an all-nine-species smoke invariant and realistic solar boundary coverage.
+
+### Verification
+
+```text
+\.venv\Scripts\python.exe -m pytest tests\test_scoring.py
+31 passed in 0.12s
+\.venv\Scripts\python.exe -m pytest tests
+54 passed in 0.18s
+\.venv\Scripts\ruff.exe check src tests
+All checks passed!
+\.venv\Scripts\mypy.exe src
+Success: no issues found in 8 source files
+git diff --check
+clean (only line-ending normalization warnings from Git)
+```
+
+### Fix Round 1 concerns
+
+- `Prediction.missing_inputs` is a small additive model-contract change; existing callers remain compatible because it has a default empty list.
+- Pressure and weather-code proxies remain deliberately conservative proxies rather than measured trends; explanations and confidence penalties make that limitation visible.
