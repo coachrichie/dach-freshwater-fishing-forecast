@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import StrEnum
+from math import isfinite
 from typing import ClassVar, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -63,6 +64,8 @@ class SpeciesProfile(ModelBase):
     @field_validator("temperature_optimum_c", "temperature_tolerance_c")
     @classmethod
     def validate_temperature_range(cls, value: tuple[float, float]) -> tuple[float, float]:
+        if not all(isfinite(float(item)) for item in value):
+            raise ValueError("temperature range values must be finite")
         if value[0] > value[1]:
             raise ValueError("temperature range minimum must not exceed maximum")
         return value
@@ -80,7 +83,7 @@ class WeatherRecord(ModelBase):
     wind_speed_mps: float | None = Field(default=None, ge=0)
     wind_direction_deg: float | None = Field(default=None, ge=0, lt=360)
     surface_pressure_hpa: float | None = Field(default=None, gt=0)
-    weather_code: int | None = None
+    weather_code: int | None = Field(default=None, ge=0, le=99)
 
     temperature_unit: ClassVar[str] = "°C"
     precipitation_unit: ClassVar[str] = "mm"
@@ -101,6 +104,36 @@ class WeatherRecord(ModelBase):
     def require_timezone_aware_timestamp(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("timestamp must be timezone-aware")
+        return value
+
+    @field_validator(
+        "temperature_c",
+        "apparent_temperature_c",
+        "precipitation_probability_pct",
+        "precipitation_mm",
+        "cloud_cover_pct",
+        "wind_speed_mps",
+        "wind_direction_deg",
+        "surface_pressure_hpa",
+        mode="before",
+    )
+    @classmethod
+    def finite_numeric_values(cls, value: object) -> object:
+        if value is None:
+            return value
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError("weather numeric values must be numeric")
+        if not isfinite(float(value)):
+            raise ValueError("weather numeric values must be finite")
+        return value
+
+    @field_validator("weather_code", mode="before")
+    @classmethod
+    def strict_weather_code(cls, value: object) -> object:
+        if value is None:
+            return value
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("weather_code must be an integer")
         return value
 
 
@@ -134,6 +167,9 @@ class Prediction(ModelBase):
     model_version: str | None = None
     water_temperature_c: float | None = None
     water_temperature_provenance: Literal["measured", "estimated"] | None = None
+    water_temperature_confidence: float | None = Field(default=None, ge=0, le=1)
+    water_temperature_method: str | None = None
+    water_type: str = "default"
 
     score_unit: ClassVar[str] = "FCI (0-10)"
 

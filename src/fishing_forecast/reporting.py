@@ -8,6 +8,7 @@ import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from math import isfinite
 from pathlib import Path
 from typing import Any
 
@@ -91,19 +92,23 @@ def render_html(predictions: Sequence[Prediction], metadata: Mapping[str, Any]) 
         warnings.append("No missing-data warnings for this run.")
     warning_html = "".join(f"<li>{_escaped(item)}</li>" for item in warnings)
 
-    timestamps = [prediction.timestamp.isoformat() for prediction in predictions]
-    scores = [prediction.score for prediction in predictions]
-    chart = go.Figure(
-        data=[
-            go.Scatter(
-                x=timestamps,
-                y=scores,
-                mode="lines+markers",
-                name="FCI",
-                hovertemplate="%{x}<br>FCI %{y:.2f}<extra></extra>",
-            )
-        ]
-    )
+    grouped: dict[str, list[Prediction]] = {}
+    for prediction in predictions:
+        grouped.setdefault(prediction.species.value, []).append(prediction)
+    traces = [
+        go.Scatter(
+            x=[
+                item.timestamp.isoformat()
+                for item in sorted(grouped[name], key=lambda p: p.timestamp)
+            ],
+            y=[item.score for item in sorted(grouped[name], key=lambda p: p.timestamp)],
+            mode="lines+markers",
+            name=name,
+            hovertemplate=f"%{{x}}<br>{name} FCI %{{y:.2f}}<extra></extra>",
+        )
+        for name in sorted(grouped)
+    ]
+    chart = go.Figure(data=traces)
     chart.update_layout(
         title="Fishing Conditions Index",
         yaxis={"range": [0, 10], "title": "FCI (0–10)"},
@@ -117,12 +122,149 @@ def render_html(predictions: Sequence[Prediction], metadata: Mapping[str, Any]) 
         div_id="forecast-chart",
     )
 
+    weather_values = metadata.get("weather_records", [])
+    weather_records: list[Mapping[str, Any]] = []
+    if isinstance(weather_values, Sequence) and not isinstance(weather_values, (str, bytes)):
+        for item in weather_values:
+            if not isinstance(item, Mapping):
+                continue
+            try:
+                timestamp = datetime.fromisoformat(str(item.get("timestamp", ""))).isoformat()
+            except ValueError:
+                continue
+            clean: dict[str, Any] = {"timestamp": timestamp}
+            for key in (
+                "temperature_c",
+                "precipitation_mm",
+                "wind_speed_mps",
+                "surface_pressure_hpa",
+            ):
+                value = item.get(key)
+                if value is None or (
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                ):
+                    clean[key] = None
+                elif isfinite(float(value)):
+                    clean[key] = float(value)
+                else:
+                    clean[key] = None
+            weather_records.append(clean)
+    weather_chart = ""
+    if weather_records:
+        weather_figure = go.Figure(
+            data=[
+                go.Scatter(
+                    x=[str(item.get("timestamp", "")) for item in weather_records],
+                    y=[item.get("temperature_c") for item in weather_records],
+                    mode="lines+markers",
+                    name="air temperature (°C)",
+                ),
+                go.Bar(
+                    x=[str(item.get("timestamp", "")) for item in weather_records],
+                    y=[item.get("precipitation_mm") for item in weather_records],
+                    name="precipitation (mm)",
+                    opacity=0.35,
+                ),
+                go.Scatter(
+                    x=[str(item["timestamp"]) for item in weather_records],
+                    y=[item.get("wind_speed_mps") for item in weather_records],
+                    mode="lines",
+                    name="wind speed (m/s)",
+                    yaxis="y2",
+                ),
+                go.Scatter(
+                    x=[str(item["timestamp"]) for item in weather_records],
+                    y=[item.get("surface_pressure_hpa") for item in weather_records],
+                    mode="lines",
+                    name="surface pressure (hPa)",
+                    yaxis="y3",
+                ),
+            ]
+        )
+        weather_figure.update_layout(
+            title="Weather overview",
+            template="plotly_white",
+            yaxis2={"overlaying": "y", "side": "right", "title": "Wind (m/s)"},
+            yaxis3={
+                "overlaying": "y",
+                "side": "right",
+                "position": 0.95,
+                "title": "Pressure (hPa)",
+            },
+        )
+        weather_chart = weather_figure.to_html(
+            full_html=False,
+            include_plotlyjs=False,
+            config={"displaylogo": False},
+            div_id="weather-chart",
+        )
+
+    solar_values = metadata.get("solar_events", {})
+    solar_rows: list[str] = []
+    if isinstance(solar_values, Mapping):
+        for day in sorted(solar_values):
+            events = solar_values[day]
+            if isinstance(events, Mapping):
+                solar_rows.append(
+                    f"<tr><td>{_escaped(day)}</td>"
+                    f"<td>{_escaped(events.get('sunrise', 'unavailable'))}</td>"
+                    f"<td>{_escaped(events.get('sunset', 'unavailable'))}</td>"
+                    f"<td>{_escaped(events.get('civil_dawn', 'unavailable'))}</td>"
+                    f"<td>{_escaped(events.get('civil_dusk', 'unavailable'))}</td></tr>"
+                )
+    solar_html = (
+        "<table><thead><tr><th>Date</th><th>Sunrise</th><th>Sunset</th>"
+        "<th>Civil dawn</th><th>Civil dusk</th></tr></thead><tbody>"
+        + "".join(solar_rows)
+        + "</tbody></table>"
+        if solar_rows
+        else "<p>No solar events supplied.</p>"
+    )
+
+    weights = metadata.get("component_weights", {})
+    contribution_rows: list[str] = []
+    if isinstance(weights, Mapping):
+        for name in sorted(str(key) for key in weights):
+            values = [p.components[name] for p in predictions if name in p.components]
+            if values:
+                contribution_rows.append(
+                    f"<tr><td>{_escaped(name)}</td><td>{float(weights[name]):.3f}</td>"
+                    f"<td>{sum(values) / len(values):.3f}</td>"
+                    f"<td>{float(weights[name]) * sum(values) / len(values) * 10:.2f}</td></tr>"
+                )
+    contributions_html = (
+        "<table><thead><tr><th>Component</th><th>Weight</th><th>Mean normalized score</th>"
+        "<th>Mean FCI contribution</th></tr></thead><tbody>"
+        + "".join(contribution_rows)
+        + "</tbody></table>"
+        if contribution_rows
+        else "<p>No component weights supplied.</p>"
+    )
+
+    daily: dict[str, list[float]] = {}
+    for prediction in predictions:
+        daily.setdefault(prediction.timestamp.date().isoformat(), []).append(prediction.score)
+    daily_rows = "".join(
+        f"<tr><td>{_escaped(day)}</td>"
+        f"<td>{sum(values) / len(values):.2f}</td><td>{len(values)}</td></tr>"
+        for day, values in sorted(daily.items())
+    )
+    daily_html = (
+        "<table><thead><tr><th>Date</th><th>Mean FCI</th><th>Predictions</th></tr></thead><tbody>"
+        + daily_rows
+        + "</tbody></table>"
+        if daily_rows
+        else "<p>No daily predictions available.</p>"
+    )
+
     location = _escaped(metadata.get("location", "DACH coordinates"))
     timezone = _escaped(metadata.get("timezone", "unknown"))
     retrieved_at = _escaped(metadata.get("retrieved_at", "unknown"))
     provider_url = _safe_url(metadata.get("provider_url", "https://open-meteo.com/"))
     provider = _escaped(metadata.get("provider", "Open-Meteo"))
-    model_version = _escaped(metadata.get("model_version", "unknown"))
+    model_version = _escaped(
+        metadata.get("effective_model_version", metadata.get("model_version", "unknown"))
+    )
     table_rows = "".join(rows) or '<tr><td colspan="5">No predictions available.</td></tr>'
     return f"""<!doctype html>
 <html lang="en">
@@ -150,6 +292,14 @@ This report shows an FCI conditions index, not a catch guarantee.</p>
 <h2>Confidence and missing-data warnings</h2><ul>{warning_html}</ul>
 </section>
 {chart_html}
+<h2>Weather overview</h2>
+{weather_chart or '<p>No normalized weather records supplied.</p>'}
+<h2>Daily overview</h2>
+{daily_html}
+<h2>Sunrise, sunset and civil twilight</h2>
+{solar_html}
+<h2>Component contributions</h2>
+{contributions_html}
 <h2>Hourly predictions</h2>
 <table><thead><tr><th>Time</th><th>Species</th><th>FCI</th>
 <th>Confidence</th><th>Explanation</th></tr></thead><tbody>{table_rows}</tbody></table>

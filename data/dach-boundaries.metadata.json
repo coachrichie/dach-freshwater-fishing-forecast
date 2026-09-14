@@ -1,0 +1,10 @@
+{
+  "dataset": "Natural Earth Admin 0 Countries",
+  "dataset_version": "5.1.2",
+  "scale": "1:10m",
+  "source": "https://www.naturalearthdata.com/downloads/10m-cultural-vectors/10m-admin-0-countries/",
+  "license": "Public domain under the Natural Earth Terms of Use",
+  "boundary_version": "natural-earth-5.1.2-admin-0-10m-simplified-2026-09-14",
+  "runtime": "Bundled offline; no network access is required for validation",
+  "countries": ["DEU", "AUT", "CHE"]
+}

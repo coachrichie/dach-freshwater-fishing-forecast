@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
+from math import isfinite
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -68,18 +69,48 @@ def parse_open_meteo(payload: Mapping[str, Any]) -> list[WeatherRecord]:
             raise ValueError(f"hourly field {provider_key} must be an array")
         arrays[provider_key] = value
     length = len(arrays["time"])
+    if length == 0:
+        raise ValueError("hourly arrays must be non-empty")
     if any(len(values) != length for values in arrays.values()):
         raise ValueError("hourly arrays must have the same length")
     records: list[WeatherRecord] = []
+    previous_timestamp: datetime | None = None
     for index, raw_time in enumerate(arrays["time"]):
         if isinstance(raw_time, bool) or not isinstance(raw_time, (int, float)):
-            raise ValueError("hourly time values must be Unix timestamps")
-        timestamp = datetime.fromtimestamp(raw_time, UTC).astimezone(zone)
+            raise ValueError("hourly time values must be numeric Unix timestamps")
+        if not isfinite(float(raw_time)):
+            raise ValueError("hourly time values must be finite")
+        try:
+            timestamp = datetime.fromtimestamp(raw_time, UTC).astimezone(zone)
+        except (OverflowError, OSError, ValueError) as exc:
+            raise ValueError("hourly time values must be valid timestamps") from exc
+        if previous_timestamp is not None:
+            previous_utc = previous_timestamp.astimezone(UTC)
+            if timestamp.astimezone(UTC) <= previous_utc:
+                raise ValueError("hourly timestamps must be strictly increasing and unique")
         values = {field: arrays[key][index] for key, field in _HOURLY_FIELDS.items()}
+        for field, value in values.items():
+            if value is not None and (
+                isinstance(value, bool) or not isinstance(value, (int, float))
+            ):
+                raise ValueError(f"hourly field {field} must contain numeric values or null")
+            if value is not None and not isfinite(float(value)):
+                raise ValueError(f"hourly field {field} must contain finite values")
         if values["wind_speed_mps"] is not None:
             values["wind_speed_mps"] = values["wind_speed_mps"] / 3.6
-        records.append(WeatherRecord(timestamp=timestamp, **values))
+        try:
+            records.append(WeatherRecord(timestamp=timestamp, **values))
+        except ValueError as exc:
+            raise ValueError("hourly weather record failed schema validation") from exc
+        previous_timestamp = timestamp
     return records
+
+
+def ensure_requested_coverage(records: list[WeatherRecord], start: date, end: date) -> None:
+    covered = {record.timestamp.date() for record in records}
+    requested = {start + timedelta(days=offset) for offset in range((end - start).days + 1)}
+    if not requested.issubset(covered):
+        raise ValueError("weather response does not provide requested coverage")
 
 
 class OpenMeteoClient:
@@ -121,7 +152,7 @@ class OpenMeteoClient:
                         response = client.get(PROVIDER_URL, params=params)
                     except httpx.TimeoutException as exc:
                         if attempt >= self.max_retries:
-                            raise TimeoutError("Open-Meteo request timed out") from exc
+                            raise TimeoutError("weather provider timed out") from exc
                         self.sleep(self.backoff_seconds * (2**attempt))
                         continue
                     if response.status_code == 429 or response.status_code >= 500:
@@ -131,13 +162,16 @@ class OpenMeteoClient:
                     response.raise_for_status()
                     break
         except httpx.HTTPError as exc:
-            raise RuntimeError(f"Open-Meteo request failed: {exc}") from exc
+            raise RuntimeError("weather provider request failed") from exc
         assert response is not None
         try:
             payload = response.json()
         except ValueError as exc:
             raise ValueError("Open-Meteo response was not valid JSON") from exc
         records = parse_open_meteo(payload)
+        if payload["timezone"] != settings.timezone:
+            raise ValueError("weather response timezone does not match requested timezone")
+        ensure_requested_coverage(records, settings.start_date, settings.end_date)
         timezone_name = payload["timezone"]
         return ForecastRun(
             records=records,

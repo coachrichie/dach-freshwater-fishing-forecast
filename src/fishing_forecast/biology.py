@@ -8,23 +8,27 @@ for DACH freshwater species and should be refined with local evidence.
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from collections.abc import Mapping
+from importlib import resources
 from typing import Any
 
 from .models import Species, SpeciesProfile
 
 PROFILE_VERSION = "biology-1"
-PROFILE_PATH = Path(__file__).resolve().parents[2] / "data" / "species_profiles.yml"
+PROFILE_RESOURCE = "data/species_profiles.yml"
 
 
 def load_species_profiles() -> dict[Species, SpeciesProfile]:
     """Load and validate exactly one documented profile for every species."""
 
     try:
-        payload: Any = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise RuntimeError(f"could not load species profiles: {PROFILE_PATH}") from exc
+        resource = resources.files("fishing_forecast").joinpath(PROFILE_RESOURCE)
+        payload: Any = json.loads(resource.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, ModuleNotFoundError) as exc:
+        raise RuntimeError("could not load species profiles resource") from exc
 
+    if not isinstance(payload, Mapping):
+        raise ValueError("species profile root must be an object")
     if payload.get("version") != PROFILE_VERSION:
         raise ValueError("species profile version is unsupported")
     raw_profiles = payload.get("profiles")
@@ -38,11 +42,16 @@ def load_species_profiles() -> dict[Species, SpeciesProfile]:
         # The application models are intentionally strict. Convert the
         # serialized enum and YAML sequence into their typed counterparts
         # before handing the data to the strict Pydantic model.
-        typed_profile = dict(raw_profile)
-        typed_profile["species"] = Species(typed_profile["species"])
-        typed_profile["temperature_optimum_c"] = tuple(typed_profile["temperature_optimum_c"])
-        typed_profile["temperature_tolerance_c"] = tuple(typed_profile["temperature_tolerance_c"])
-        profile = SpeciesProfile.model_validate(typed_profile)
+        try:
+            typed_profile = dict(raw_profile)
+            typed_profile["species"] = Species(typed_profile["species"])
+            typed_profile["temperature_optimum_c"] = tuple(typed_profile["temperature_optimum_c"])
+            typed_profile["temperature_tolerance_c"] = tuple(
+                typed_profile["temperature_tolerance_c"]
+            )
+            profile = SpeciesProfile.model_validate(typed_profile)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("species profile entry failed schema validation") from exc
         if profile.species in profiles:
             raise ValueError(f"duplicate profile for {profile.species.value}")
         profiles[profile.species] = profile

@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
-from math import isfinite
+from math import isfinite, pi, sin
 from typing import Literal
 
 from .astronomy import SunEvents
@@ -164,12 +165,14 @@ def score_prediction(
     sun_events: SunEvents,
     profile: SpeciesProfile,
     measured_water_temp: float | None = None,
+    water_type: str = "default",
+    weather_history: Sequence[WeatherRecord] | None = None,
 ) -> Prediction:
     """Return a transparent 0-10 conditions index, never a catch guarantee.
 
-    Measured water temperature is authoritative. Without it, a deliberately
-    conservative lagged air-temperature proxy (75% current air temperature,
-    25% seasonal 12°C baseline) is used and confidence is reduced.
+    Measured water temperature is authoritative. Without it, prior weather
+    history is blended with a day-of-year seasonal baseline. A single-record
+    call uses an explicit air-temperature fallback and reports that limitation.
     """
 
     if profile.species is not species:
@@ -178,12 +181,36 @@ def score_prediction(
         raise ValueError("record temperature_c must be finite")
     if measured_water_temp is not None and not isfinite(measured_water_temp):
         raise ValueError("measured_water_temp must be finite")
+    if not isinstance(water_type, str) or not water_type.strip():
+        raise ValueError("water_type must be a non-empty string")
+    normalized_water_type = water_type.strip().lower()
 
-    water_temperature = (
-        measured_water_temp
-        if measured_water_temp is not None
-        else 0.75 * record.temperature_c + 3.0
-    )
+    method: str
+    water_confidence: float
+    if measured_water_temp is not None:
+        water_temperature = measured_water_temp
+        method = "measured override"
+        water_confidence = 1.0
+    else:
+        seasonal_baseline = 12.0 + 8.0 * sin(
+            2.0 * pi * (record.timestamp.timetuple().tm_yday - 100) / 365.25
+        )
+        prior = [
+            item.temperature_c
+            for item in (weather_history or ())
+            if item.timestamp < record.timestamp and isfinite(item.temperature_c)
+        ]
+        if prior:
+            recent_air = sum(prior[-24:]) / min(len(prior), 24)
+            water_temperature = (
+                0.55 * recent_air + 0.25 * record.temperature_c + 0.20 * seasonal_baseline
+            )
+            method = "prior hourly air history plus seasonal day-of-year baseline"
+            water_confidence = 0.65
+        else:
+            water_temperature = 0.75 * record.temperature_c + 0.25 * seasonal_baseline
+            method = "single-record air-temperature fallback with seasonal baseline"
+            water_confidence = 0.40
     provenance: Literal["measured", "estimated"] = (
         "measured" if measured_water_temp is not None else "estimated"
     )
@@ -213,7 +240,11 @@ def score_prediction(
     ):
         missing.append("sun event")
 
-    habitat = profile.habitat_modifiers.get("default")
+    habitat = profile.habitat_modifiers.get(normalized_water_type)
+    habitat_source = normalized_water_type
+    if habitat is None:
+        habitat = profile.habitat_modifiers.get("default")
+        habitat_source = "default fallback"
     if habitat is None:
         components["habitat"] = None
         missing.append("habitat context")
@@ -246,9 +277,8 @@ def score_prediction(
     )
     explanation = (
         f"FCI conditions index (not a catch guarantee): {component_text}; {light_text}; "
-        f"water temperature {water_temperature:.1f}°C ({provenance} using "
-        f"{('a measured override' if provenance == 'measured' else 'a lagged '
-           'air-temperature proxy')}); "
+        f"water temperature {water_temperature:.1f}°C ({provenance}; {method}); "
+        f"water type {normalized_water_type} ({habitat_source}); "
         "component availability is shown explicitly below."
     )
     if "pressure level proxy" in proxies:
@@ -272,4 +302,7 @@ def score_prediction(
         model_version=SCORING_MODEL_VERSION,
         water_temperature_c=water_temperature,
         water_temperature_provenance=provenance,
+        water_temperature_confidence=water_confidence,
+        water_temperature_method=method,
+        water_type=normalized_water_type,
     )

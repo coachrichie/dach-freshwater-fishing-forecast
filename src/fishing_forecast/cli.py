@@ -16,8 +16,8 @@ from .biology import load_species_profiles
 from .config import MODEL_VERSION, PROVIDER_URL
 from .models import ForecastRun, ForecastSettings, Prediction, Species
 from .reporting import write_outputs
-from .scoring import score_prediction
-from .weather import OpenMeteoClient, parse_open_meteo
+from .scoring import COMPONENT_WEIGHTS, SCORING_MODEL_VERSION, score_prediction
+from .weather import OpenMeteoClient, ensure_requested_coverage, parse_open_meteo
 
 app = typer.Typer(
     help="Explainable DACH freshwater fishing conditions forecasts.", no_args_is_help=True
@@ -70,7 +70,7 @@ def _load_fixture(path: Path, settings: ForecastSettings) -> ForecastRun:
         payload: Any = json.loads(path.read_text(encoding="utf-8"))
         records = parse_open_meteo(payload)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
-        raise RuntimeError(f"offline fixture/provider schema error: {exc}") from exc
+        raise RuntimeError("offline fixture weather schema error") from exc
     fixture_timezone = str(payload["timezone"])
     if fixture_timezone != settings.timezone:
         raise ValueError(
@@ -133,13 +133,13 @@ def _forecast_command(
             run = _load_fixture(offline_fixture, settings)
         except ValueError as exc:
             _fail(f"invalid offline fixture input: {exc}", 2)
-        except (OSError, RuntimeError, TimeoutError) as exc:
-            _fail(f"provider error: {exc}", 3)
+        except (OSError, RuntimeError, TimeoutError):
+            _fail("provider error: invalid weather response", 3)
     else:
         try:
             run = OpenMeteoClient().fetch(settings)
-        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
-            _fail(f"provider error: {exc}", 3)
+        except (OSError, RuntimeError, TimeoutError, ValueError):
+            _fail("provider error: weather service unavailable or response invalid", 3)
     try:
         profiles = load_species_profiles()
         records = [
@@ -147,6 +147,7 @@ def _forecast_command(
             for record in run.records
             if settings.start_date <= record.timestamp.date() <= settings.end_date
         ]
+        ensure_requested_coverage(records, settings.start_date, settings.end_date)
         predictions: list[Prediction] = []
         for record in records:
             events = sun_events(record.timestamp.date(), lat, lon, run.timezone)
@@ -158,10 +159,12 @@ def _forecast_command(
                         events,
                         profiles[selected],
                         measured_water_temp=measured_water_temp,
+                        water_type=water_type,
+                        weather_history=run.records,
                     )
                 )
-    except (OSError, RuntimeError, ValueError) as exc:
-        _fail(f"forecast scoring error: {exc}", 3)
+    except (OSError, RuntimeError, ValueError):
+        _fail("forecast scoring error: normalized forecast could not be scored", 3)
     warnings = [
         "Water temperature is estimated unless a measured override is supplied.",
         "FCI conditions index, not a catch guarantee.",
@@ -175,14 +178,34 @@ def _forecast_command(
         "provider_url": run.provider_url,
         "retrieved_at": run.retrieved_at.astimezone(UTC).isoformat().replace("+00:00", "Z"),
         "model_version": run.model_version,
+        "effective_model_version": SCORING_MODEL_VERSION,
         "species": [item.value for item in selected_species],
         "water_type": water_type,
+        "weather_records": [record.model_dump(mode="json") for record in records],
+        "solar_events": {
+            day.isoformat(): sun_events(day, lat, lon, run.timezone).model_dump(mode="json")
+            for day in sorted({record.timestamp.date() for record in records})
+        },
+        "component_weights": COMPONENT_WEIGHTS,
+        "daily_aggregates": {
+            day.isoformat(): {
+                "mean_fci": round(
+                    sum(item.score for item in predictions if item.timestamp.date() == day)
+                    / max(1, sum(item.timestamp.date() == day for item in predictions)),
+                6
+                ),
+                "prediction_count": sum(item.timestamp.date() == day for item in predictions),
+            }
+            for day in sorted({item.timestamp.date() for item in predictions})
+        },
         "warnings": warnings,
     }
     try:
         manifest = write_outputs(predictions, metadata, output.parent, html_filename=output.name)
-    except OSError as exc:
-        _fail(f"could not write report outputs: {exc}", 3)
+    except OSError:
+        _fail("could not write report outputs", 3)
+    mean_score = sum(item.score for item in predictions) / len(predictions) if predictions else 0.0
+    typer.echo(f"Forecast summary: {len(predictions)} predictions, mean FCI {mean_score:.2f}/10")
     typer.echo(f"Wrote {manifest.html_path}, {manifest.json_path}, and {manifest.csv_path}")
 
 
