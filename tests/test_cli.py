@@ -65,6 +65,43 @@ def test_forecast_rejects_more_than_seven_days_with_input_exit_code(tmp_path: Pa
     assert "seven" in result.stdout.lower()
 
 
+def test_forecast_rejects_invalid_requested_timezone_before_fixture_access(tmp_path: Path) -> None:
+    args = _forecast_args(tmp_path) + ["--timezone", "Not/A_Timezone"]
+
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 2
+    assert "timezone" in result.stdout.lower()
+
+
+def test_forecast_requires_fixture_timezone_to_match_requested_timezone(tmp_path: Path) -> None:
+    args = _forecast_args(tmp_path) + ["--timezone", "UTC"]
+
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 2
+    assert "fixture timezone" in result.stdout.lower()
+
+
+def test_forecast_rejects_mixed_location_and_explicit_coordinates(tmp_path: Path) -> None:
+    args = _forecast_args(tmp_path) + ["--latitude", "48.137", "--longitude", "11.575"]
+
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 2
+    assert "location" in result.stdout.lower() and "latitude" in result.stdout.lower()
+
+
+def test_forecast_requires_html_output_extension(tmp_path: Path) -> None:
+    args = _forecast_args(tmp_path)
+    args[-1] = str(tmp_path / "report.json")
+
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 2
+    assert ".html" in result.stdout.lower()
+
+
 def test_forecast_escapes_provider_strings_in_generated_report(tmp_path: Path) -> None:
     result = runner.invoke(app, _forecast_args(tmp_path))
 

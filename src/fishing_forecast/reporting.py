@@ -111,7 +111,10 @@ def render_html(predictions: Sequence[Prediction], metadata: Mapping[str, Any]) 
         template="plotly_white",
     )
     chart_html = chart.to_html(
-        full_html=False, include_plotlyjs=True, config={"displaylogo": False}
+        full_html=False,
+        include_plotlyjs=True,
+        config={"displaylogo": False},
+        div_id="forecast-chart",
     )
 
     location = _escaped(metadata.get("location", "DACH coordinates"))
@@ -170,8 +173,12 @@ def write_outputs(
     directory = Path(output_dir)
     directory.mkdir(parents=True, exist_ok=True)
     html_path = directory / html_filename
+    if html_path.suffix.lower() != ".html":
+        raise ValueError("HTML output filename must end in .html")
     json_path = html_path.with_suffix(".json")
     csv_path = html_path.with_suffix(".csv")
+    if len({str(path).casefold() for path in (html_path, json_path, csv_path)}) != 3:
+        raise ValueError("HTML, JSON, and CSV output paths must be distinct")
     safe_metadata = _json_ready(metadata)
     payload = {
         "metadata": safe_metadata,

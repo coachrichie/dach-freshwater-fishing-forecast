@@ -61,3 +61,10 @@ def test_write_outputs_is_deterministic_and_writes_json_csv_html(tmp_path: Path)
     assert first_csv == second.csv_path.read_text(encoding="utf-8")
     assert '"retrieved_at": "2026-03-29T00:00:00Z"' in first_json
     assert "species,timestamp,score,confidence" in first_csv
+
+
+def test_render_html_is_byte_identical_for_repeated_nonempty_and_empty_inputs() -> None:
+    metadata = {"location": "48.137,11.575", "timezone": "Europe/Berlin"}
+
+    assert render_html([_prediction()], metadata) == render_html([_prediction()], metadata)
+    assert render_html([], metadata) == render_html([], metadata)

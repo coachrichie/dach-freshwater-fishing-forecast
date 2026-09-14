@@ -6,6 +6,7 @@ import json
 from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 from typing import Annotated, Any, NoReturn
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import typer
 from pydantic import ValidationError
@@ -33,7 +34,9 @@ def _fail(message: str, code: int) -> NoReturn:
 def _parse_location(
     location: str | None, latitude: float | None, longitude: float | None
 ) -> tuple[float, float]:
-    if location:
+    if location is not None:
+        if latitude is not None or longitude is not None:
+            _fail("do not combine --location with explicit --latitude/--longitude", 2)
         parts = location.replace(";", ",").split(",")
         if len(parts) != 2:
             _fail("location must be provided as latitude,longitude", 2)
@@ -44,6 +47,13 @@ def _parse_location(
     if latitude is None or longitude is None:
         _fail("provide --location latitude,longitude or both --latitude and --longitude", 2)
     return latitude, longitude
+
+
+def _validate_timezone(timezone: str) -> None:
+    try:
+        ZoneInfo(timezone)
+    except ZoneInfoNotFoundError:
+        _fail(f"invalid IANA timezone: {timezone}", 2)
 
 
 def _parse_species(values: list[str]) -> list[Species]:
@@ -61,6 +71,12 @@ def _load_fixture(path: Path, settings: ForecastSettings) -> ForecastRun:
         records = parse_open_meteo(payload)
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         raise RuntimeError(f"offline fixture/provider schema error: {exc}") from exc
+    fixture_timezone = str(payload["timezone"])
+    if fixture_timezone != settings.timezone:
+        raise ValueError(
+            f"fixture timezone {fixture_timezone} does not match requested timezone "
+            f"{settings.timezone}"
+        )
     # Fixture retrieval time is tied to the requested start date so repeated
     # runs are byte-for-byte stable while still looking like run metadata.
     retrieved_at = datetime.combine(settings.start_date, time.min, tzinfo=UTC)
@@ -93,7 +109,13 @@ def _forecast_command(
     except ValueError:
         _fail("start-date must use YYYY-MM-DD", 2)
     lat, lon = _parse_location(location, latitude, longitude)
+    _validate_timezone(timezone)
     selected_species = _parse_species(species)
+    if output.suffix.lower() != ".html":
+        _fail("output filename must end in .html so JSON and CSV siblings remain distinct", 2)
+    output_paths = (output, output.with_suffix(".json"), output.with_suffix(".csv"))
+    if len({str(path).casefold() for path in output_paths}) != 3:
+        _fail("HTML, JSON, and CSV output paths must be distinct", 2)
     try:
         settings = ForecastSettings(
             latitude=lat,
@@ -106,13 +128,18 @@ def _forecast_command(
         )
     except (ValidationError, ValueError) as exc:
         _fail(f"invalid forecast input: {exc}", 2)
-    try:
-        if offline_fixture is not None:
+    if offline_fixture is not None:
+        try:
             run = _load_fixture(offline_fixture, settings)
-        else:
+        except ValueError as exc:
+            _fail(f"invalid offline fixture input: {exc}", 2)
+        except (OSError, RuntimeError, TimeoutError) as exc:
+            _fail(f"provider error: {exc}", 3)
+    else:
+        try:
             run = OpenMeteoClient().fetch(settings)
-    except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
-        _fail(f"provider error: {exc}", 3)
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
+            _fail(f"provider error: {exc}", 3)
     try:
         profiles = load_species_profiles()
         records = [
