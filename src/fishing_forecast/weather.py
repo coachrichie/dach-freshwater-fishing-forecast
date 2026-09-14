@@ -25,6 +25,18 @@ _HOURLY_FIELDS = {
     "weather_code": "weather_code",
 }
 _REQUIRED_ARRAYS = ("time", *_HOURLY_FIELDS)
+_EXPECTED_UNITS = {
+    "time": "unixtime",
+    "temperature_2m": "\N{DEGREE SIGN}C",
+    "apparent_temperature": "\N{DEGREE SIGN}C",
+    "precipitation_probability": "%",
+    "precipitation": "mm",
+    "cloud_cover": "%",
+    "wind_speed_10m": "km/h",
+    "wind_direction_10m": "\N{DEGREE SIGN}",
+    "surface_pressure": "hPa",
+    "weather_code": "wmo code",
+}
 
 
 def _timezone(name: str) -> ZoneInfo:
@@ -43,6 +55,12 @@ def parse_open_meteo(payload: Mapping[str, Any]) -> list[WeatherRecord]:
     if not isinstance(timezone_name, str) or not timezone_name:
         raise ValueError("Open-Meteo payload must contain a timezone")
     zone = _timezone(timezone_name)
+    units = payload.get("hourly_units")
+    if not isinstance(units, Mapping):
+        raise ValueError("Open-Meteo payload must contain hourly_units")
+    for field, expected in _EXPECTED_UNITS.items():
+        if units.get(field) != expected:
+            raise ValueError(f"hourly_units {field} must be {expected}")
     arrays: dict[str, list[Any]] = {}
     for provider_key in _REQUIRED_ARRAYS:
         value = hourly.get(provider_key)
@@ -54,16 +72,9 @@ def parse_open_meteo(payload: Mapping[str, Any]) -> list[WeatherRecord]:
         raise ValueError("hourly arrays must have the same length")
     records: list[WeatherRecord] = []
     for index, raw_time in enumerate(arrays["time"]):
-        if not isinstance(raw_time, str):
-            raise ValueError("hourly time values must be strings")
-        try:
-            timestamp = datetime.fromisoformat(raw_time)
-        except ValueError as exc:
-            raise ValueError(f"invalid hourly timestamp: {raw_time}") from exc
-        if timestamp.tzinfo is None:
-            timestamp = timestamp.replace(tzinfo=zone)
-        else:
-            timestamp = timestamp.astimezone(zone)
+        if isinstance(raw_time, bool) or not isinstance(raw_time, (int, float)):
+            raise ValueError("hourly time values must be Unix timestamps")
+        timestamp = datetime.fromtimestamp(raw_time, UTC).astimezone(zone)
         values = {field: arrays[key][index] for key, field in _HOURLY_FIELDS.items()}
         if values["wind_speed_mps"] is not None:
             values["wind_speed_mps"] = values["wind_speed_mps"] / 3.6
@@ -99,6 +110,8 @@ class OpenMeteoClient:
             "end_date": settings.end_date.isoformat(),
             "timezone": settings.timezone,
             "hourly": ",".join(_HOURLY_FIELDS),
+            "timeformat": "unixtime",
+            "wind_speed_unit": "kmh",
         }
         response: httpx.Response | None = None
         try:

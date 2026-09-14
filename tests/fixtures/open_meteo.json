@@ -2,8 +2,20 @@
   "latitude": 48.137,
   "longitude": 11.575,
   "timezone": "Europe/Berlin",
+  "hourly_units": {
+    "time": "unixtime",
+    "temperature_2m": "\u00b0C",
+    "apparent_temperature": "\u00b0C",
+    "precipitation_probability": "%",
+    "precipitation": "mm",
+    "cloud_cover": "%",
+    "wind_speed_10m": "km/h",
+    "wind_direction_10m": "\u00b0",
+    "surface_pressure": "hPa",
+    "weather_code": "wmo code"
+  },
   "hourly": {
-    "time": ["2026-03-29T00:00", "2026-03-29T01:00", "2026-03-29T03:00"],
+    "time": [1774738800, 1774742400, 1774746000],
     "temperature_2m": [8.0, 7.5, 9.0],
     "apparent_temperature": [6.5, null, 7.0],
     "precipitation_probability": [20, null, 10],

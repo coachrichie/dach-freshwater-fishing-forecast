@@ -35,9 +35,12 @@ def _event(
     true_longitude = mean_anomaly + 1.916 * math.sin(math.radians(mean_anomaly))
     true_longitude += 0.020 * math.sin(math.radians(2 * mean_anomaly)) + 282.634
     true_longitude %= 360
-    right_ascension = (
-        math.degrees(math.atan(0.91764 * math.tan(math.radians(true_longitude)))) % 360
-    )
+    right_ascension = math.degrees(
+        math.atan(0.91764 * math.tan(math.radians(true_longitude)))
+    ) % 360
+    longitude_quadrant = math.floor(true_longitude / 90) * 90
+    right_ascension_quadrant = math.floor(right_ascension / 90) * 90
+    right_ascension += longitude_quadrant - right_ascension_quadrant
     right_ascension /= 15
     sin_declination = 0.39782 * math.sin(math.radians(true_longitude))
     cos_declination = math.cos(math.asin(sin_declination))

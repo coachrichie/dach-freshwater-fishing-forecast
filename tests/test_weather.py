@@ -32,6 +32,27 @@ def test_parse_open_meteo_normalizes_arrays_units_and_dst_timestamps() -> None:
     assert records[2].timestamp.utcoffset().total_seconds() == 7200
 
 
+def test_parse_open_meteo_distinguishes_autumn_dst_fold() -> None:
+    payload = json.loads(json.dumps(FIXTURE))
+    payload["hourly"]["time"] = [1792886400, 1792890000]
+    for key, values in payload["hourly"].items():
+        if key != "time":
+            payload["hourly"][key] = values[:2]
+    records = parse_open_meteo(payload)
+    assert [record.timestamp.isoformat() for record in records] == [
+        "2026-10-25T02:00:00+02:00",
+        "2026-10-25T02:00:00+01:00",
+    ]
+    assert records[0].timestamp.timestamp() != records[1].timestamp.timestamp()
+
+
+def test_parse_open_meteo_rejects_unexpected_units() -> None:
+    payload = json.loads(json.dumps(FIXTURE))
+    payload["hourly_units"]["wind_speed_10m"] = "m/s"
+    with pytest.raises(ValueError, match="wind_speed_10m.*km/h"):
+        parse_open_meteo(payload)
+
+
 def test_parse_open_meteo_rejects_malformed_or_mismatched_arrays() -> None:
     payload = json.loads(json.dumps(FIXTURE))
     payload["hourly"]["temperature_2m"] = [1.0]
@@ -50,6 +71,8 @@ def test_open_meteo_retries_429_then_returns_forecast_run() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
+        assert request.url.params["timeformat"] == "unixtime"
+        assert request.url.params["wind_speed_unit"] == "kmh"
         if calls == 1:
             return httpx.Response(429, request=request)
         return httpx.Response(200, json=FIXTURE, request=request)
