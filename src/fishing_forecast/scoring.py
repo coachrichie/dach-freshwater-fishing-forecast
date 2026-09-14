@@ -1,0 +1,260 @@
+"""Pure, explainable baseline Fishing Conditions Index scoring."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from math import isfinite
+from typing import Literal
+
+from .astronomy import SunEvents
+from .config import MODEL_VERSION
+from .models import Prediction, Species, SpeciesProfile, WeatherRecord
+
+# Weights are deliberately kept in code beside the component names so reports
+# and reviewers can inspect the exact baseline. They sum to one.
+COMPONENT_WEIGHTS: dict[str, float] = {
+    "temperature": 0.28,
+    "light_phase": 0.17,
+    "wind": 0.10,
+    "cloud": 0.08,
+    "precipitation": 0.10,
+    "pressure_trend": 0.10,
+    "weather_change": 0.07,
+    "habitat": 0.10,
+}
+
+
+def _clamp(value: float, lower: float = 0.0, upper: float = 1.0) -> float:
+    return max(lower, min(upper, value))
+
+
+def _temperature_score(value: float, profile: SpeciesProfile) -> float:
+    optimum_low, optimum_high = profile.temperature_optimum_c
+    tolerance_low, tolerance_high = profile.temperature_tolerance_c
+    if not isfinite(value) or value < tolerance_low or value > tolerance_high:
+        return 0.0
+    if optimum_low <= value <= optimum_high:
+        return 1.0
+    if value < optimum_low:
+        span = optimum_low - tolerance_low
+        return _clamp((value - tolerance_low) / span) if span else 1.0
+    span = tolerance_high - optimum_high
+    return _clamp((tolerance_high - value) / span) if span else 1.0
+
+
+def _phase(timestamp: datetime, events: SunEvents) -> str | None:
+    if events.sunrise is None or events.sunset is None:
+        return None
+    if events.civil_dawn is not None and events.civil_dawn <= timestamp < events.sunrise:
+        return "dawn"
+    if events.sunrise <= timestamp < events.sunset:
+        return "day"
+    if events.civil_dusk is not None and events.sunset <= timestamp <= events.civil_dusk:
+        return "dusk"
+    return "night"
+
+
+def _light_score(
+    timestamp: datetime, events: SunEvents, preferred: str
+) -> tuple[float | None, str]:
+    phase = _phase(timestamp, events)
+    if phase is None:
+        return None, "light phase unavailable"
+    preferred = preferred.strip().lower()
+    if preferred in {"twilight", "dawn_dusk", "dawn/dusk"}:
+        score = 1.0 if phase in {"dawn", "dusk"} else 0.35
+    elif phase == preferred:
+        score = 1.0
+    elif {phase, preferred} <= {"dawn", "day"} or {phase, preferred} <= {"dusk", "night"}:
+        score = 0.72
+    else:
+        score = 0.30
+    return score, f"light phase {phase} (preferred {preferred})"
+
+
+def _signed_preference(signal: float, sensitivity: float) -> float:
+    return _clamp(0.5 + sensitivity * (_clamp(signal) - 0.5))
+
+
+def _weather_change_score(weather_code: int | None) -> float | None:
+    """Approximate short-term change/stability from a WMO weather code.
+
+    A single record cannot measure change over time. When a code is present,
+    this transparent severity proxy penalizes disruptive conditions; otherwise
+    the component is omitted and its weight is renormalized.
+    """
+
+    if weather_code is None:
+        return None
+    if weather_code >= 95:
+        return 0.15
+    if weather_code >= 80:
+        return 0.30
+    if weather_code >= 70:
+        return 0.40
+    if weather_code >= 50:
+        return 0.55
+    if weather_code in {45, 48}:
+        return 0.65
+    if weather_code >= 1:
+        return 0.80
+    return 0.90
+
+
+def _optional_components(
+    record: WeatherRecord, profile: SpeciesProfile
+) -> tuple[dict[str, float | None], list[str]]:
+    components: dict[str, float | None] = {}
+    missing: list[str] = []
+
+    if record.wind_speed_mps is None:
+        components["wind"] = None
+        missing.append("wind")
+    else:
+        components["wind"] = _signed_preference(
+            record.wind_speed_mps / 8.0, profile.wind_sensitivity
+        )
+
+    if record.cloud_cover_pct is None:
+        components["cloud"] = None
+        missing.append("cloud")
+    else:
+        components["cloud"] = _signed_preference(
+            record.cloud_cover_pct / 100.0, profile.cloud_sensitivity
+        )
+
+    if record.precipitation_probability_pct is None and record.precipitation_mm is None:
+        components["precipitation"] = None
+        missing.append("precipitation")
+    else:
+        probability = (
+            record.precipitation_probability_pct / 100.0
+            if record.precipitation_probability_pct is not None
+            else 0.0
+        )
+        amount = (
+            _clamp(record.precipitation_mm / 10.0)
+            if record.precipitation_mm is not None
+            else probability
+        )
+        components["precipitation"] = _signed_preference(
+            max(probability, amount), profile.precipitation_preference
+        )
+
+    if record.surface_pressure_hpa is None:
+        components["pressure_trend"] = None
+        missing.append("pressure trend")
+    else:
+        # A single hourly record cannot establish a true trend. This is an
+        # explicit pressure-level proxy and is labelled as such in the text.
+        pressure_signal = _clamp((record.surface_pressure_hpa - 1013.25) / 30.0, -1.0, 1.0)
+        components["pressure_trend"] = _clamp(
+            0.5 + profile.pressure_trend_sensitivity * pressure_signal
+        )
+    return components, missing
+
+
+def score_prediction(
+    species: Species,
+    record: WeatherRecord,
+    sun_events: SunEvents,
+    profile: SpeciesProfile,
+    measured_water_temp: float | None = None,
+) -> Prediction:
+    """Return a transparent 0-10 conditions index, never a catch guarantee.
+
+    Measured water temperature is authoritative. Without it, a deliberately
+    conservative lagged air-temperature proxy (75% current air temperature,
+    25% seasonal 12°C baseline) is used and confidence is reduced.
+    """
+
+    if profile.species is not species:
+        raise ValueError("profile species does not match requested species")
+    if measured_water_temp is not None and not isfinite(measured_water_temp):
+        raise ValueError("measured_water_temp must be finite")
+
+    water_temperature = (
+        measured_water_temp
+        if measured_water_temp is not None
+        else 0.75 * record.temperature_c + 3.0
+    )
+    provenance: Literal["measured", "estimated"] = (
+        "measured" if measured_water_temp is not None else "estimated"
+    )
+    components: dict[str, float | None] = {
+        "temperature": _temperature_score(water_temperature, profile),
+    }
+    light_score, light_text = _light_score(
+        record.timestamp, sun_events, profile.preferred_light_phase
+    )
+    components["light_phase"] = light_score
+    optional, missing = _optional_components(record, profile)
+    components.update(optional)
+    components["weather_change"] = _weather_change_score(record.weather_code)
+    if components["weather_change"] is None:
+        missing.append("weather change")
+
+    if any(
+        event is None
+        for event in (
+            sun_events.sunrise,
+            sun_events.sunset,
+            sun_events.civil_dawn,
+            sun_events.civil_dusk,
+        )
+    ):
+        missing.append("sun event")
+
+    habitat = profile.habitat_modifiers.get("default")
+    if habitat is None:
+        components["habitat"] = None
+        missing.append("habitat context")
+    else:
+        components["habitat"] = _clamp(0.5 + habitat)
+
+    available = {
+        name: value
+        for name, value in components.items()
+        if value is not None and name in COMPONENT_WEIGHTS
+    }
+    weight_total = sum(COMPONENT_WEIGHTS[name] for name in available)
+    weighted = (
+        sum(COMPONENT_WEIGHTS[name] * value for name, value in available.items()) / weight_total
+        if weight_total
+        else 0.0
+    )
+    score = _clamp(weighted) * 10.0
+
+    confidence = {"low": 0.60, "medium": 0.75, "high": 0.90}[profile.confidence]
+    if provenance == "estimated":
+        confidence *= 0.85
+    confidence *= 0.96 ** len(missing)
+    if light_score is None:
+        confidence *= 0.94
+
+    component_text = ", ".join(
+        f"{name}={value:.2f}" for name, value in components.items() if value is not None
+    )
+    explanation = (
+        f"FCI conditions index (not a catch guarantee): {component_text}; {light_text}; "
+        f"water temperature {water_temperature:.1f}°C ({provenance} using "
+        f"{('a measured override' if provenance == 'measured' else 'a lagged '
+           'air-temperature proxy')}); "
+        "pressure component uses a pressure-level proxy because one record cannot establish trend."
+    )
+    if missing:
+        explanation += " Missing optional inputs: " + ", ".join(missing) + "."
+
+    return Prediction(
+        species=species,
+        timestamp=record.timestamp,
+        score=max(0.0, min(10.0, score)),
+        confidence=max(0.0, min(1.0, confidence)),
+        explanation=explanation,
+        components={
+            name: (value if value is not None else 0.5) for name, value in components.items()
+        },
+        model_version=MODEL_VERSION,
+        water_temperature_c=water_temperature,
+        water_temperature_provenance=provenance,
+    )
