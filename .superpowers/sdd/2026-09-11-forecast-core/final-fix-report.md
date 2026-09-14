@@ -1,6 +1,6 @@
 # Final review fix wave — DACH freshwater forecast core
 
-Status: DONE_WITH_CONCERNS (pending final commit hash)
+Status: DONE_WITH_CONCERNS
 
 ## Findings mapped to changes and tests
 
@@ -40,4 +40,4 @@ Status: DONE_WITH_CONCERNS (pending final commit hash)
 
 ## Commits
 
-Pending final commit hash.
+`98de382 fix: close forecast core final review findings`
