@@ -1,0 +1,135 @@
+"""Open-Meteo adapter and normalized weather payload parser."""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+import httpx
+
+from .config import MODEL_VERSION, PROVIDER_URL
+from .models import ForecastRun, ForecastSettings, WeatherRecord
+
+_HOURLY_FIELDS = {
+    "temperature_2m": "temperature_c",
+    "apparent_temperature": "apparent_temperature_c",
+    "precipitation_probability": "precipitation_probability_pct",
+    "precipitation": "precipitation_mm",
+    "cloud_cover": "cloud_cover_pct",
+    "wind_speed_10m": "wind_speed_mps",
+    "wind_direction_10m": "wind_direction_deg",
+    "surface_pressure": "surface_pressure_hpa",
+    "weather_code": "weather_code",
+}
+_REQUIRED_ARRAYS = ("time", *_HOURLY_FIELDS)
+
+
+def _timezone(name: str) -> ZoneInfo:
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError(f"invalid timezone: {name}") from exc
+
+
+def parse_open_meteo(payload: Mapping[str, Any]) -> list[WeatherRecord]:
+    """Validate and normalize an Open-Meteo hourly response."""
+    if not isinstance(payload, Mapping) or not isinstance(payload.get("hourly"), Mapping):
+        raise ValueError("Open-Meteo payload must contain an hourly object")
+    hourly = payload["hourly"]
+    timezone_name = payload.get("timezone")
+    if not isinstance(timezone_name, str) or not timezone_name:
+        raise ValueError("Open-Meteo payload must contain a timezone")
+    zone = _timezone(timezone_name)
+    arrays: dict[str, list[Any]] = {}
+    for provider_key in _REQUIRED_ARRAYS:
+        value = hourly.get(provider_key)
+        if not isinstance(value, list):
+            raise ValueError(f"hourly field {provider_key} must be an array")
+        arrays[provider_key] = value
+    length = len(arrays["time"])
+    if any(len(values) != length for values in arrays.values()):
+        raise ValueError("hourly arrays must have the same length")
+    records: list[WeatherRecord] = []
+    for index, raw_time in enumerate(arrays["time"]):
+        if not isinstance(raw_time, str):
+            raise ValueError("hourly time values must be strings")
+        try:
+            timestamp = datetime.fromisoformat(raw_time)
+        except ValueError as exc:
+            raise ValueError(f"invalid hourly timestamp: {raw_time}") from exc
+        if timestamp.tzinfo is None:
+            timestamp = timestamp.replace(tzinfo=zone)
+        else:
+            timestamp = timestamp.astimezone(zone)
+        values = {field: arrays[key][index] for key, field in _HOURLY_FIELDS.items()}
+        if values["wind_speed_mps"] is not None:
+            values["wind_speed_mps"] = values["wind_speed_mps"] / 3.6
+        records.append(WeatherRecord(timestamp=timestamp, **values))
+    return records
+
+
+class OpenMeteoClient:
+    """Bounded, injectable HTTP client for Open-Meteo."""
+
+    def __init__(
+        self,
+        *,
+        timeout: float = 10.0,
+        max_retries: int = 2,
+        backoff_seconds: float = 0.25,
+        transport: httpx.BaseTransport | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+    ) -> None:
+        if max_retries < 0:
+            raise ValueError("max_retries must be non-negative")
+        self.timeout = timeout
+        self.max_retries = max_retries
+        self.backoff_seconds = backoff_seconds
+        self.transport = transport
+        self.sleep = sleep
+
+    def fetch(self, settings: ForecastSettings) -> ForecastRun:
+        params: dict[str, str | float] = {
+            "latitude": settings.latitude,
+            "longitude": settings.longitude,
+            "start_date": settings.start_date.isoformat(),
+            "end_date": settings.end_date.isoformat(),
+            "timezone": settings.timezone,
+            "hourly": ",".join(_HOURLY_FIELDS),
+        }
+        response: httpx.Response | None = None
+        try:
+            with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
+                for attempt in range(self.max_retries + 1):
+                    try:
+                        response = client.get(PROVIDER_URL, params=params)
+                    except httpx.TimeoutException as exc:
+                        if attempt >= self.max_retries:
+                            raise TimeoutError("Open-Meteo request timed out") from exc
+                        self.sleep(self.backoff_seconds * (2**attempt))
+                        continue
+                    if response.status_code == 429 or response.status_code >= 500:
+                        if attempt < self.max_retries:
+                            self.sleep(self.backoff_seconds * (2**attempt))
+                            continue
+                    response.raise_for_status()
+                    break
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"Open-Meteo request failed: {exc}") from exc
+        assert response is not None
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise ValueError("Open-Meteo response was not valid JSON") from exc
+        records = parse_open_meteo(payload)
+        timezone_name = payload["timezone"]
+        return ForecastRun(
+            records=records,
+            provider_url=PROVIDER_URL,
+            retrieved_at=datetime.now(UTC),
+            timezone=timezone_name,
+            model_version=MODEL_VERSION,
+        )
