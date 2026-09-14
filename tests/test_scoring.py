@@ -193,6 +193,12 @@ def test_missing_optional_data_reduces_confidence_without_inventing_components()
 
 def test_weather_proxies_are_labelled_and_reduce_confidence() -> None:
     profile = load_species_profiles()[Species.PIKE]
+    missing_pressure = score_prediction(
+        Species.PIKE,
+        _record(surface_pressure_hpa=None, weather_code=None),
+        _sun_events(),
+        profile,
+    )
     pressure_proxy = score_prediction(
         Species.PIKE,
         _record(surface_pressure_hpa=1025.0),
@@ -206,6 +212,7 @@ def test_weather_proxies_are_labelled_and_reduce_confidence() -> None:
         profile,
     )
 
+    assert "pressure level proxy" not in missing_pressure.explanation
     assert "pressure level proxy" in pressure_proxy.explanation
     assert "WMO weather-code severity proxy" in weather_code_proxy.explanation
     assert pressure_proxy.confidence < 0.75 * 0.85

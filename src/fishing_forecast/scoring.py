@@ -249,8 +249,13 @@ def score_prediction(
         f"water temperature {water_temperature:.1f}°C ({provenance} using "
         f"{('a measured override' if provenance == 'measured' else 'a lagged '
            'air-temperature proxy')}); "
-        "pressure component uses a pressure level proxy because one record cannot establish trend."
+        "component availability is shown explicitly below."
     )
+    if "pressure level proxy" in proxies:
+        explanation += (
+            " Pressure component uses a pressure level proxy because one record "
+            "cannot establish trend."
+        )
     if proxies:
         explanation += " Proxy inputs: " + ", ".join(proxies) + "."
     if missing:

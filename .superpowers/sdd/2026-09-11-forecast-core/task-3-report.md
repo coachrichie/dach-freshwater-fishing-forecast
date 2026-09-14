@@ -96,3 +96,32 @@ clean (only line-ending normalization warnings from Git)
 
 - `Prediction.missing_inputs` is a small additive model-contract change; existing callers remain compatible because it has a default empty list.
 - Pressure and weather-code proxies remain deliberately conservative proxies rather than measured trends; explanations and confidence penalties make that limitation visible.
+
+## Fix Round 2
+
+### Covered test file
+
+`tests/test_scoring.py` now checks both sides of the pressure-proxy explanation contract: a present `surface_pressure_hpa` value must label the pressure level proxy, while a missing value must not claim that proxy. The existing WMO weather-code proxy assertion remains covered.
+
+### Test-first evidence and changes
+
+The new missing-pressure assertion was run before the production change and correctly failed because the explanation always contained the pressure proxy clause (`1 failed, 30 passed`). The explanation now appends that clause only when `pressure level proxy` is present in the contributing proxy list; missing pressure is represented through `missing_inputs` instead.
+
+### Verification
+
+```text
+\.venv\Scripts\python.exe -m pytest tests\test_scoring.py
+31 passed in 0.12s
+\.venv\Scripts\python.exe -m pytest tests
+54 passed in 0.18s
+\.venv\Scripts\ruff.exe check src tests
+All checks passed!
+\.venv\Scripts\mypy.exe src
+Success: no issues found in 8 source files
+git diff --check
+clean (only Git line-ending normalization warnings)
+```
+
+### Fix Round 2 concerns
+
+No new concerns. Pressure-level and WMO weather-code proxy labels remain conditional on actual contribution.
