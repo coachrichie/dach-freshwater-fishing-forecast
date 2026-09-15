@@ -123,7 +123,11 @@ class WeatherRecord(ModelBase):
             return value
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             raise ValueError("weather numeric values must be numeric")
-        if not isfinite(float(value)):
+        try:
+            finite = isfinite(float(value))
+        except (OverflowError, TypeError, ValueError) as exc:
+            raise ValueError("weather numeric values must be finite") from exc
+        if not finite:
             raise ValueError("weather numeric values must be finite")
         return value
 
@@ -163,6 +167,8 @@ class Prediction(ModelBase):
     confidence: float = Field(ge=0, le=1)
     explanation: str = Field(min_length=1)
     components: dict[str, float] = Field(default_factory=dict)
+    effective_weights: dict[str, float] = Field(default_factory=dict)
+    contributions: dict[str, float] = Field(default_factory=dict)
     missing_inputs: list[str] = Field(default_factory=list)
     model_version: str | None = None
     water_temperature_c: float | None = None

@@ -61,6 +61,29 @@ def _safe_url(value: Any) -> str:
     return "#"
 
 
+def _audit_values(
+    prediction: Prediction, component_weights: Mapping[str, Any]
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Return normalized effective weights and score-fraction contributions."""
+
+    if prediction.effective_weights and prediction.contributions:
+        return prediction.effective_weights, prediction.contributions
+    available = {
+        name: value
+        for name, value in prediction.components.items()
+        if (
+            name in component_weights
+            and isinstance(value, (int, float))
+            and not isinstance(value, bool)
+        )
+    }
+    total = sum(float(component_weights[name]) for name in available)
+    if not total:
+        return {}, {}
+    effective = {name: float(component_weights[name]) / total for name in available}
+    return effective, {name: effective[name] * float(available[name]) for name in available}
+
+
 def render_html(predictions: Sequence[Prediction], metadata: Mapping[str, Any]) -> str:
     """Render a self-contained HTML report from trusted typed predictions.
 
@@ -222,23 +245,57 @@ def render_html(predictions: Sequence[Prediction], metadata: Mapping[str, Any]) 
     )
 
     weights = metadata.get("component_weights", {})
+    audit_weights: Mapping[str, Any] = weights if isinstance(weights, Mapping) else {}
     contribution_rows: list[str] = []
-    if isinstance(weights, Mapping):
-        for name in sorted(str(key) for key in weights):
-            values = [p.components[name] for p in predictions if name in p.components]
-            if values:
-                contribution_rows.append(
-                    f"<tr><td>{_escaped(name)}</td><td>{float(weights[name]):.3f}</td>"
-                    f"<td>{sum(values) / len(values):.3f}</td>"
-                    f"<td>{float(weights[name]) * sum(values) / len(values) * 10:.2f}</td></tr>"
-                )
+    audit_data = [_audit_values(prediction, audit_weights) for prediction in predictions]
+    if audit_weights:
+        names = sorted({name for effective, _ in audit_data for name in effective})
+        for name in names:
+            effective_values = [
+                effective[name] for effective, _ in audit_data if name in effective
+            ]
+            contribution_values = [
+                contributions[name]
+                for _, contributions in audit_data
+                if name in contributions
+            ]
+            contribution_rows.append(
+                f"<tr><td>{_escaped(name)}</td>"
+                f"<td>{sum(effective_values) / len(effective_values):.3f}</td>"
+                f"<td>{sum(contribution_values) / len(contribution_values):.3f}</td>"
+                f"<td>{sum(contribution_values) / len(contribution_values) * 10:.2f}</td></tr>"
+            )
     contributions_html = (
-        "<table><thead><tr><th>Component</th><th>Weight</th><th>Mean normalized score</th>"
-        "<th>Mean FCI contribution</th></tr></thead><tbody>"
+        "<table><thead><tr><th>Component</th><th>Mean effective weight</th>"
+        "<th>Mean score fraction</th><th>Mean FCI contribution</th></tr></thead><tbody>"
         + "".join(contribution_rows)
         + "</tbody></table>"
         if contribution_rows
         else "<p>No component weights supplied.</p>"
+    )
+
+    audit_rows: list[str] = []
+    for prediction, (effective, contributions) in zip(predictions, audit_data, strict=True):
+        for name in sorted(effective):
+            audit_rows.append(
+                "<tr>"
+                f"<td>{_escaped(prediction.timestamp.isoformat())}</td>"
+                f"<td>{_escaped(prediction.species.value)}</td>"
+                f"<td>{_escaped(name)}</td>"
+                f"<td>{effective[name]:.6f}</td>"
+                f"<td>{prediction.components[name]:.6f}</td>"
+                f"<td>{contributions[name]:.6f}</td>"
+                f"<td>{contributions[name] * 10:.6f}</td>"
+                "</tr>"
+            )
+    audit_html = (
+        "<table><thead><tr><th>Time</th><th>Species</th><th>Component</th>"
+        "<th>Effective weight</th><th>Normalized component</th><th>Score fraction</th>"
+        "<th>FCI contribution</th></tr></thead><tbody>"
+        + "".join(audit_rows)
+        + "</tbody></table>"
+        if audit_rows
+        else "<p>No prediction audit data supplied.</p>"
     )
 
     daily: dict[str, list[float]] = {}
@@ -300,6 +357,8 @@ This report shows an FCI conditions index, not a catch guarantee.</p>
 {solar_html}
 <h2>Component contributions</h2>
 {contributions_html}
+<h2>Prediction audit</h2>
+{audit_html}
 <h2>Hourly predictions</h2>
 <table><thead><tr><th>Time</th><th>Species</th><th>FCI</th>
 <th>Confidence</th><th>Explanation</th></tr></thead><tbody>{table_rows}</tbody></table>
@@ -348,6 +407,8 @@ def write_outputs(
         "model_version",
         "missing_inputs",
         "components",
+        "effective_weights",
+        "contributions",
         "explanation",
     ]
     with csv_path.open("w", encoding="utf-8", newline="") as handle:
@@ -370,6 +431,12 @@ def write_outputs(
                     "missing_inputs": json.dumps(prediction.missing_inputs, ensure_ascii=False),
                     "components": json.dumps(
                         prediction.components, ensure_ascii=False, sort_keys=True
+                    ),
+                    "effective_weights": json.dumps(
+                        prediction.effective_weights, ensure_ascii=False, sort_keys=True
+                    ),
+                    "contributions": json.dumps(
+                        prediction.contributions, ensure_ascii=False, sort_keys=True
                     ),
                     "explanation": prediction.explanation,
                 }

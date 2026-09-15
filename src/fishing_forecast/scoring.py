@@ -257,11 +257,15 @@ def score_prediction(
         if value is not None and name in COMPONENT_WEIGHTS
     }
     weight_total = sum(COMPONENT_WEIGHTS[name] for name in available)
-    weighted = (
-        sum(COMPONENT_WEIGHTS[name] * value for name, value in available.items()) / weight_total
+    effective_weights = (
+        {name: COMPONENT_WEIGHTS[name] / weight_total for name in available}
         if weight_total
-        else 0.0
+        else {}
     )
+    contributions = {
+        name: effective_weights[name] * value for name, value in available.items()
+    }
+    weighted = sum(contributions.values())
     score = _clamp(weighted) * 10.0
 
     confidence = {"low": 0.60, "medium": 0.75, "high": 0.90}[profile.confidence]
@@ -298,6 +302,8 @@ def score_prediction(
         confidence=max(0.0, min(1.0, confidence)),
         explanation=explanation,
         components={name: value for name, value in components.items() if value is not None},
+        effective_weights=effective_weights,
+        contributions=contributions,
         missing_inputs=missing,
         model_version=SCORING_MODEL_VERSION,
         water_temperature_c=water_temperature,

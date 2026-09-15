@@ -147,7 +147,9 @@ def _forecast_command(
             for record in run.records
             if settings.start_date <= record.timestamp.date() <= settings.end_date
         ]
-        ensure_requested_coverage(records, settings.start_date, settings.end_date)
+        ensure_requested_coverage(
+            records, settings.start_date, settings.end_date, settings.timezone
+        )
         predictions: list[Prediction] = []
         for record in records:
             events = sun_events(record.timestamp.date(), lat, lon, run.timezone)

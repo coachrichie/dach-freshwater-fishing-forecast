@@ -25,11 +25,11 @@ def settings() -> ForecastSettings:
 
 def test_parse_open_meteo_normalizes_arrays_units_and_dst_timestamps() -> None:
     records = parse_open_meteo(FIXTURE)
-    assert len(records) == 3
+    assert len(records) == 23
     assert records[0].timestamp.isoformat() == "2026-03-29T00:00:00+01:00"
     assert records[1].wind_speed_mps == pytest.approx(2.0)
     assert records[1].apparent_temperature_c is None
-    assert records[2].timestamp.utcoffset().total_seconds() == 7200
+    assert records[3].timestamp.utcoffset().total_seconds() == 7200
 
 
 def test_parse_open_meteo_distinguishes_autumn_dst_fold() -> None:
