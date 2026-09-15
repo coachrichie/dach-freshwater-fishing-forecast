@@ -56,17 +56,24 @@ class FeedbackBodyLimitMiddleware:
         for name, raw_value in scope.get("headers", []):
             if name.lower() == b"content-length":
                 try:
-                    values.append(raw_value.decode("ascii"))
+                    value = raw_value.decode("ascii").strip(" \t")
                 except UnicodeDecodeError as exc:
                     raise ValueError("invalid Content-Length header") from exc
+                # OWS around an HTTP field value is semantically insignificant,
+                # but alternate decimal spellings must not be normalized.
+                if (
+                    not value
+                    or not value.isascii()
+                    or not value.isdigit()
+                    or (len(value) > 1 and value.startswith("0"))
+                ):
+                    raise ValueError("invalid Content-Length header")
+                values.append(value)
         if not values:
             return None
-        if any(not value or not value.isascii() or not value.isdigit() for value in values):
+        if len(set(values)) != 1:
             raise ValueError("invalid Content-Length header")
-        lengths = {int(value) for value in values}
-        if len(lengths) != 1:
-            raise ValueError("invalid Content-Length header")
-        length = lengths.pop()
+        length = int(values[0])
         if length < 0 or length > 2**63 - 1:
             raise ValueError("invalid Content-Length header")
         return length

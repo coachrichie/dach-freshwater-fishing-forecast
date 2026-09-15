@@ -248,6 +248,63 @@ def test_negative_content_length_is_rejected_before_body_read() -> None:
     assert _status(messages) == 400
 
 
+def test_identical_duplicate_content_lengths_are_accepted() -> None:
+    import json
+
+    body = json.dumps(_event()).encode()
+    length = str(len(body)).encode()
+    messages = asyncio.run(
+        _call_asgi(
+            _chunked_json(body),
+            headers=[
+                (b"content-type", b"application/json"),
+                (b"content-length", length),
+                (b"content-length", length),
+            ],
+        )
+    )
+
+    assert _status(messages) == 201
+
+
+def test_alternate_numeric_content_lengths_are_rejected() -> None:
+    import json
+
+    body = json.dumps(_event()).encode()
+    length = str(len(body))
+    messages = asyncio.run(
+        _call_asgi(
+            _chunked_json(body),
+            headers=[
+                (b"content-type", b"application/json"),
+                (b"content-length", f"0{length}".encode()),
+                (b"content-length", length.encode()),
+            ],
+        )
+    )
+
+    assert _status(messages) == 400
+
+
+def test_differing_duplicate_content_lengths_are_rejected() -> None:
+    import json
+
+    body = json.dumps(_event()).encode()
+    length = str(len(body)).encode()
+    messages = asyncio.run(
+        _call_asgi(
+            _chunked_json(body),
+            headers=[
+                (b"content-type", b"application/json"),
+                (b"content-length", length),
+                (b"content-length", str(len(body) + 1).encode()),
+            ],
+        )
+    )
+
+    assert _status(messages) == 400
+
+
 def test_oversized_chunked_body_is_rejected_without_full_accumulation() -> None:
     from server.app.config import MAX_PAYLOAD_BYTES
 
