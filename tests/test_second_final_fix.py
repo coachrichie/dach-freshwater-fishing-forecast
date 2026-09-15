@@ -75,6 +75,8 @@ def test_terminal_http_status_traceback_does_not_chain_request_details() -> None
     assert "48.137" not in formatted
     assert "11.575" not in formatted
     assert "https://" not in formatted
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
 
 
 @pytest.mark.parametrize("exception_type", [httpx.ConnectError, httpx.ReadTimeout])
@@ -95,6 +97,26 @@ def test_terminal_transport_traceback_does_not_chain_request_details(
     assert "48.137" not in formatted
     assert "11.575" not in formatted
     assert "https://" not in formatted
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
+
+
+def test_terminal_timeout_translation_preserves_retry_count_and_clears_context() -> None:
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ReadTimeout("timed out", request=request)
+
+    client = OpenMeteoClient(
+        transport=httpx.MockTransport(handler), sleep=lambda _: None, max_retries=2
+    )
+    with pytest.raises(TimeoutError, match="weather provider timed out") as caught:
+        client.fetch(_settings())
+    assert calls == 3
+    assert caught.value.__cause__ is None
+    assert caught.value.__context__ is None
 
 
 def test_provider_numeric_overflow_is_controlled_value_error() -> None:

@@ -183,6 +183,7 @@ class OpenMeteoClient:
             "wind_speed_unit": "kmh",
         }
         response: httpx.Response | None = None
+        terminal_error: str | None = None
         try:
             with httpx.Client(timeout=self.timeout, transport=self.transport) as client:
                 for attempt in range(self.max_retries + 1):
@@ -190,7 +191,8 @@ class OpenMeteoClient:
                         response = client.get(PROVIDER_URL, params=params)
                     except httpx.TimeoutException:
                         if attempt >= self.max_retries:
-                            raise TimeoutError("weather provider timed out") from None
+                            terminal_error = "timeout"
+                            break
                         self.sleep(self.backoff_seconds * (2**attempt))
                         continue
                     if response.status_code == 429 or response.status_code >= 500:
@@ -200,7 +202,11 @@ class OpenMeteoClient:
                     response.raise_for_status()
                     break
         except httpx.HTTPError:
-            raise RuntimeError("weather provider request failed") from None
+            terminal_error = "request"
+        if terminal_error == "timeout":
+            raise TimeoutError("weather provider timed out")
+        if terminal_error == "request":
+            raise RuntimeError("weather provider request failed")
         assert response is not None
         try:
             payload = response.json()

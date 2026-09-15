@@ -43,3 +43,23 @@ The source is the HTTPX request/transport exception or `HTTPStatusError`, whose 
 
 - Natural Earth 1:10m is intentionally not cadastral precision; the report and metadata state this limitation.
 - `dist/` and runtime caches are ignored and were not committed. No live provider network call or secret was used.
+
+## Security Follow-up
+
+### Red evidence
+
+The focused privacy regressions were extended to assert that translated public errors have no `__cause__` and no `__context__`, in addition to the existing full formatted-traceback URL/coordinate invariant. Before the correction:
+
+`.venv\\Scripts\\python.exe -m pytest tests/test_second_final_fix.py -k "traceback or timeout_translation" -q`
+
+failed 4 tests: terminal `HTTPStatusError`, `ConnectError`, and `ReadTimeout` retained the original HTTPX exception in `__context__`; the retry regression also confirmed three attempts before reporting the leak.
+
+### Green evidence and source-to-sink correction
+
+`OpenMeteoClient.fetch` now records a terminal timeout/request category inside the HTTPX handlers, exits those handlers, and raises the sanitized public `TimeoutError` or `RuntimeError` afterward. Translation therefore occurs outside the active HTTPX exception context, with the same exact type/message, retry/backoff behavior, and CLI exit-3 mapping. Parsing exception chains remain unchanged.
+
+`.venv\\Scripts\\python.exe -m pytest tests/test_second_final_fix.py -k "traceback or timeout_translation" -q` — 4 passed.
+
+`.venv\\Scripts\\python.exe -m pytest tests/test_weather.py tests/test_cli.py tests/test_second_final_fix.py -q` — 37 passed.
+
+Security follow-up commit: `fix: clear provider exception context` (this report is committed with it).
