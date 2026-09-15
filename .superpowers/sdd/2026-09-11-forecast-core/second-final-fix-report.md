@@ -63,3 +63,25 @@ failed 4 tests: terminal `HTTPStatusError`, `ConnectError`, and `ReadTimeout` re
 `.venv\\Scripts\\python.exe -m pytest tests/test_weather.py tests/test_cli.py tests/test_second_final_fix.py -q` — 37 passed.
 
 Security follow-up commit: `fix: clear provider exception context` (this report is committed with it).
+
+## Example Regression Follow-up
+
+### Red evidence
+
+Added `tests/test_example_fixture.py` for the shipped offline command using `examples/forecast.fixture.json`, location `48.137,11.575`, timezone `Europe/Berlin`, start date `2026-03-29`, one day, pike/lake, and sibling HTML/JSON/CSV output. Before the fixture correction:
+
+`.venv\\Scripts\\python.exe -m pytest tests/test_example_fixture.py -q`
+
+failed because the example contained only three hourly records and the strict coverage check mapped the run to exit 3.
+
+### Green evidence
+
+Expanded the example fixture to all 23 expected UTC hourly instants for the Europe/Berlin spring-forward day, retaining valid Open-Meteo units and deterministic illustrative values. The focused test now passes, and direct CLI execution reported 23 predictions and wrote all three outputs.
+
+- `.venv\\Scripts\\python.exe -m pytest tests/test_example_fixture.py -q` — 1 passed.
+- `.venv\\Scripts\\python.exe -m pytest -q` — 105 passed.
+- `.venv\\Scripts\\python.exe -m ruff check src tests` — all checks passed.
+- `.venv\\Scripts\\python.exe -m mypy src` — success, no issues in 11 source files.
+- Direct `.venv\\Scripts\\fishing-forecast.exe forecast ... --offline-fixture examples\\forecast.fixture.json` — exit 0; wrote HTML, JSON, and CSV.
+- `git diff --check` — clean.
+- Credential-pattern scan over `examples`, `tests`, `src`, `data`, and `scripts` — no matching credential patterns.
