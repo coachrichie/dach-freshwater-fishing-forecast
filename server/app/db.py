@@ -59,12 +59,6 @@ class FeedbackEventRow(Base):
     )
 
 
-def create_schema() -> None:
-    """Create local tables for development and SQLite test databases."""
-
-    Base.metadata.create_all(engine)
-
-
 def session() -> Session:
     """Return a new database session for dependency injection."""
 

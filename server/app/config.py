@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 
-MAX_PAYLOAD_BYTES = 16 * 1024
+MAX_FEEDBACK_BODY_BYTES = 16 * 1024
+# Backwards-compatible internal name; new code should use the explicit body name.
+MAX_PAYLOAD_BYTES = MAX_FEEDBACK_BODY_BYTES
 
 
 def database_url() -> str:

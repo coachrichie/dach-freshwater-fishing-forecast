@@ -2,21 +2,128 @@
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Awaitable, Callable, Generator, Iterator
 from typing import Any
 from uuid import UUID, uuid4
 
-from fastapi import Depends, FastAPI, Request, status
+from fastapi import Depends, FastAPI, status
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .config import MAX_PAYLOAD_BYTES
-from .db import FeedbackEventRow, create_schema, session
+from .config import MAX_FEEDBACK_BODY_BYTES
+from .db import FeedbackEventRow, session
 from .schemas import FeedbackAccepted, FeedbackEvent
 
 app = FastAPI(title="Fishing Forecast Feedback API", version="1.0")
-create_schema()
+
+
+ASGIMessage = dict[str, Any]
+Receive = Callable[[], Awaitable[ASGIMessage]]
+Send = Callable[[ASGIMessage], Awaitable[None]]
+
+
+async def _send_error(send: Send, code: int, detail: str) -> None:
+    body = (f'{{"detail":"{detail}"}}').encode()
+    await send(
+        {
+            "type": "http.response.start",
+            "status": code,
+            "headers": [
+                (b"content-length", str(len(body)).encode("ascii")),
+                (b"content-type", b"application/json"),
+            ],
+        }
+    )
+    await send({"type": "http.response.body", "body": body, "more_body": False})
+
+
+class FeedbackBodyLimitMiddleware:
+    """Bound request buffering before FastAPI or Pydantic sees the body.
+
+    ASGI servers may omit Content-Length for chunked requests. The middleware
+    therefore reads one message at a time, counting bytes and stopping as soon
+    as the configured limit is crossed. At most the bounded body is replayed to
+    the downstream application.
+    """
+
+    def __init__(self, application: Callable[..., Awaitable[None]]) -> None:
+        self.application = application
+
+    @staticmethod
+    def _declared_length(scope: dict[str, Any]) -> int | None:
+        values: list[str] = []
+        for name, raw_value in scope.get("headers", []):
+            if name.lower() == b"content-length":
+                try:
+                    values.append(raw_value.decode("ascii"))
+                except UnicodeDecodeError as exc:
+                    raise ValueError("invalid Content-Length header") from exc
+        if not values:
+            return None
+        if any(not value or not value.isascii() or not value.isdigit() for value in values):
+            raise ValueError("invalid Content-Length header")
+        lengths = {int(value) for value in values}
+        if len(lengths) != 1:
+            raise ValueError("invalid Content-Length header")
+        length = lengths.pop()
+        if length < 0 or length > 2**63 - 1:
+            raise ValueError("invalid Content-Length header")
+        return length
+
+    async def __call__(self, scope: dict[str, Any], receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http" or scope.get("path") != "/v1/feedback":
+            await self.application(scope, receive, send)
+            return
+        try:
+            declared = self._declared_length(scope)
+        except ValueError:
+            await _send_error(send, status.HTTP_400_BAD_REQUEST, "invalid Content-Length header")
+            return
+        if declared is not None and declared > MAX_FEEDBACK_BODY_BYTES:
+            await _send_error(
+                send,
+                status.HTTP_413_CONTENT_TOO_LARGE,
+                "feedback payload exceeds the maximum size",
+            )
+            return
+
+        buffered: list[ASGIMessage] = []
+        total = 0
+        while True:
+            message = await receive()
+            if message.get("type") != "http.request":
+                buffered.append(message)
+                break
+            body = message.get("body", b"")
+            if not isinstance(body, bytes):
+                await _send_error(send, status.HTTP_400_BAD_REQUEST, "invalid request body")
+                return
+            total += len(body)
+            if total > MAX_FEEDBACK_BODY_BYTES:
+                await _send_error(
+                    send,
+                    status.HTTP_413_CONTENT_TOO_LARGE,
+                    "feedback payload exceeds the maximum size",
+                )
+                return
+            buffered.append(message)
+            if not message.get("more_body", False):
+                break
+
+        buffered_messages: Iterator[ASGIMessage] = iter(buffered)
+
+        async def replay_receive() -> ASGIMessage:
+            nonlocal buffered_messages
+            try:
+                return next(buffered_messages)
+            except StopIteration:
+                return await receive()
+
+        await self.application(scope, replay_receive, send)
+
+
+app.add_middleware(FeedbackBodyLimitMiddleware)
 
 
 def get_session() -> Generator[Session, None, None]:
@@ -25,24 +132,6 @@ def get_session() -> Generator[Session, None, None]:
         yield database
     finally:
         database.close()
-
-
-@app.middleware("http")
-async def enforce_payload_size(request: Request, call_next: Any) -> Any:
-    if request.url.path == "/v1/feedback":
-        declared = request.headers.get("content-length")
-        if declared is not None and declared.isdigit() and int(declared) > MAX_PAYLOAD_BYTES:
-            return JSONResponse(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                content={"detail": "feedback payload exceeds the maximum size"},
-            )
-        body = await request.body()
-        if len(body) > MAX_PAYLOAD_BYTES:
-            return JSONResponse(
-                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
-                content={"detail": "feedback payload exceeds the maximum size"},
-            )
-    return await call_next(request)
 
 
 @app.get("/v1/health")
